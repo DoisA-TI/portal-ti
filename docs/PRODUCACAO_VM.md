@@ -15,11 +15,11 @@ Use junto com o pacote de backup em `ops/vm-snapshot/` e os scripts em `ops/`.
 | Frontend | Next.js 14.2.35, `next start` | serviço `portal-frontend.service`, porta **3000** |
 | Backend | NestJS, `node dist/main.js` | serviço `portal-backend.service`, porta **3333**, base `/api`, docs em `/api/docs` |
 | Banco | PostgreSQL 16-alpine em Docker | container `itam-postgres`, porta **5432**, volume `itam_pgdata` |
-| Proxy | nginx 1.26.3 | site `/etc/nginx/sites-enabled/portal-ti`, só HTTP (porta 80) |
+| Proxy | nginx 1.26.3 | site `/etc/nginx/sites-enabled/portal-ti`, HTTPS (443) + redirect da 80 |
 | Node/npm | v20.20.2 / 10.8.2 | `/usr/bin/node` |
 | Repositório | github.com/DoisA-TI/portal-ti, branch `main` | clonado em `/home/ti/apps/portal-ti` |
 
-Fluxo de request: navegador → `http://portalti.doisa.com` → nginx (:80)
+Fluxo de request: navegador → `https://portalti.doisa.com` → nginx (:443; a :80 só redireciona)
 · `/api/*` → `http://localhost:3333/api/*` (backend)
 · resto → `http://localhost:3000` (Next).
 
@@ -101,14 +101,14 @@ DATABASE_URL=***            # postgresql://itam_user:<senha>@localhost:5432/itam
 JWT_SECRET=***
 JWT_EXPIRES_IN="8h"
 STORAGE_BASE_URL=***
-CORS_ORIGIN="http://portalti.doisa.com"
+CORS_ORIGIN="https://portalti.doisa.com"
 PORT=3333
 ```
 
 **`frontend/.env.local`**:
 
 ```
-NEXT_PUBLIC_API_URL=***     # confirmar: deve ser http://portalti.doisa.com/api  (embutido no build)
+NEXT_PUBLIC_API_URL="https://portalti.doisa.com"   # sem /api; embutido no build
 ```
 
 `NEXT_PUBLIC_*` é embutido no bundle **em build time** — se mudar, precisa
@@ -119,15 +119,24 @@ NEXT_PUBLIC_API_URL=***     # confirmar: deve ser http://portalti.doisa.com/api 
 ## 5. nginx
 
 Arquivo: `ops/vm-snapshot/nginx/portal-ti.conf` (cópia fiel do que está em
-`/etc/nginx/sites-enabled/portal-ti`). Sem TLS hoje — só porta 80.
+`/etc/nginx/sites-enabled/portal-ti`). HTTPS ligado por `ops/enable-https.sh`.
 
 ```bash
 nginx -t && systemctl reload nginx
 tail -f /var/log/nginx/error.log
 ```
 
-Se um dia for colocar HTTPS: `certbot --nginx -d portalti.doisa.com` (precisa a
-porta 443 aberta e o DNS resolvendo de fora, ou usar DNS-01).
+**HTTPS / certificado.** Let's Encrypt emitido por DNS-01: o `acme.sh` (pacote
+Debian) cria um TXT temporário na zona doisa.com pela API do cPanel da Hospeda
+Interativa — o nome `portalti.doisa.com` não precisa existir no DNS público
+(internamente ele resolve pela CCR → 10.0.0.8).
+
+- Token da API do cPanel: `/root/.secrets/cpanel.env` (gravado por `ops/set-cpanel-token.sh`)
+- Certificado instalado em `/etc/nginx/ssl/portalti.doisa.com/` (válido 90 dias)
+- Renovação: `acme-renew.timer` diário (`systemctl list-timers acme-renew.timer`),
+  recarrega o nginx sozinho. Forçar: `sudo acme.sh --home /root/.acme.sh --renew -d portalti.doisa.com --ecc --force`
+- Se o token do cPanel for revogado, a renovação falha — gere outro e rode
+  `set-cpanel-token.sh` de novo, depois o `--renew` acima.
 
 ---
 
