@@ -24,7 +24,10 @@ APP_USER=ti
 CRED=/root/.secrets/cpanel.env
 SSL_DIR=/etc/nginx/ssl/$DOMAIN
 ACME_HOME=/root/.acme.sh
-ACME="acme.sh --home $ACME_HOME"
+# O acme.sh recusa rodar quando detecta sudo (wiki "sudo"); aqui já somos root
+# de verdade, então chamamos sem as variáveis SUDO_* do ambiente.
+ACME() { env -u SUDO_COMMAND -u SUDO_USER -u SUDO_UID -u SUDO_GID \
+  /usr/bin/acme.sh --home "$ACME_HOME" --config-home "$ACME_HOME" "$@"; }
 BKP=/home/$APP_USER/backups/https-$(date +%F_%H%M%S)
 NGINX_SITE=/etc/nginx/sites-available/portal-ti
 
@@ -44,15 +47,16 @@ command -v acme.sh >/dev/null || { apt-get update -qq && apt-get install -y -qq 
 echo "==> 2. certificado Let's Encrypt via DNS (pode levar 1-3 min)"
 # shellcheck disable=SC1090
 source "$CRED"
-$ACME --set-default-ca --server letsencrypt >/dev/null
+install -d -m 700 "$ACME_HOME"
+ACME --set-default-ca --server letsencrypt >/dev/null
 set +e
-$ACME --issue --dns dns_cpanel -d "$DOMAIN" --keylength ec-256
+ACME --issue --dns dns_cpanel -d "$DOMAIN" --keylength ec-256
 RC=$?
 set -e
 # 0 = emitido; 2 = já existe e ainda não precisa renovar
 [[ $RC -eq 0 || $RC -eq 2 ]] || { echo "Falha ao emitir o certificado (código $RC). Nada foi alterado no nginx."; exit 1; }
 install -d -m 750 "$SSL_DIR"
-$ACME --install-cert -d "$DOMAIN" --ecc \
+ACME --install-cert -d "$DOMAIN" --ecc \
   --key-file "$SSL_DIR/key.pem" --fullchain-file "$SSL_DIR/fullchain.pem" \
   --reloadcmd "systemctl reload nginx"
 chmod 600 "$SSL_DIR/key.pem"
@@ -66,7 +70,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/acme.sh --cron --home $ACME_HOME
+ExecStart=/usr/bin/acme.sh --cron --home $ACME_HOME --config-home $ACME_HOME
 EOF
 cat > /etc/systemd/system/acme-renew.timer <<'EOF'
 [Unit]
