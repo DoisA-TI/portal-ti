@@ -17,7 +17,7 @@ Use junto com o pacote de backup em `ops/vm-snapshot/` e os scripts em `ops/`.
 | Banco | PostgreSQL 16-alpine em Docker | container `itam-postgres`, porta **5432**, volume `itam_pgdata` |
 | Proxy | nginx 1.26.3 | site `/etc/nginx/sites-enabled/portal-ti`, só HTTP (porta 80) |
 | Node/npm | v20.20.2 / 10.8.2 | `/usr/bin/node` |
-| Repositório | github.com/salathielassis/portal-ti, branch `main` | clonado em `/home/ti/apps/portal-ti` |
+| Repositório | github.com/DoisA-TI/portal-ti, branch `main` | clonado em `/home/ti/apps/portal-ti` |
 
 Fluxo de request: navegador → `http://portalti.doisa.com` → nginx (:80)
 · `/api/*` → `http://localhost:3333/api/*` (backend)
@@ -59,6 +59,15 @@ volume    : itam_pgdata  ->  /var/lib/postgresql/data  (volume nomeado do Docker
 ```
 
 Sobe com `docker compose up -d` a partir de `/home/ti/apps/portal-ti`.
+O volume real é `portal-ti_itam_pgdata` (projeto compose `portal-ti`) — sempre
+rode o compose dessa pasta, senão ele cria um volume novo e vazio.
+
+**Segurança (desde 2026-12, via `ops/hardening.sh`):** a porta 5432 escuta só em
+`127.0.0.1` (o banco não é acessível pela rede) e a senha do `itam_user` não é
+mais a `itam_pass` de dev: fica em `/home/ti/apps/portal-ti/.env`
+(`POSTGRES_PASSWORD`, git-ignored) e na `DATABASE_URL` do `backend/.env`.
+Para trocar de novo: `ALTER USER itam_user WITH PASSWORD '...'` no container,
+atualizar os dois arquivos e `systemctl restart portal-backend`.
 A `DATABASE_URL` do backend aponta para `localhost:5432/itam_db`.
 
 Backup do banco:

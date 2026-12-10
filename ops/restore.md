@@ -5,7 +5,7 @@ usuário `ti`.
 
 1. **Código**
    ```bash
-   sudo -u ti git clone https://github.com/salathielassis/portal-ti.git /home/ti/apps/portal-ti
+   sudo -u ti git clone https://github.com/DoisA-TI/portal-ti.git /home/ti/apps/portal-ti
    cd /home/ti/apps/portal-ti
    ```
 

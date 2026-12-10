@@ -12,10 +12,15 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: itam_user
-      POSTGRES_PASSWORD: itam_pass
+      # Em produção a senha vem do arquivo .env na raiz do repo (git-ignored),
+      # com POSTGRES_PASSWORD=<senha forte>. Sem ele, vale a senha de dev.
+      # Obs.: só tem efeito ao criar o volume; num banco existente a senha
+      # é trocada com ALTER USER (ver docs/PRODUCACAO_VM.md, seção 3).
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-itam_pass}
       POSTGRES_DB: itam_db
     ports:
-      - '5432:5432'
+      # Só localhost: o banco não fica acessível pela rede.
+      - '127.0.0.1:5432:5432'
     volumes:
       - itam_pgdata:/var/lib/postgresql/data
 
