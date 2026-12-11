@@ -485,6 +485,38 @@ Fundo em `#F9FAFB` e cards em `#FFFFFF` com bordas sutis (`#E5E7EB`-ish, token `
 
 Não há sessão de servidor nem cookie: o `AuthContext` (`frontend/contexts/auth-context.tsx`) guarda o JWT retornado por `POST /auth/login` no `localStorage` do navegador, e `lib/api-client.ts` anexa esse token em toda chamada (`Authorization: Bearer ...`). Como a checagem só existe no cliente, `<RequireAuth>` protege o grupo de rotas `(dashboard)` redirecionando para `/login` via `useEffect` em vez de um middleware do Next (que roda no edge, sem acesso a `localStorage`). Isso é suficiente para uso interno da equipe; antes de expor a internet aberta, vale endurecer trocando o token de `localStorage` por um cookie `httpOnly` (exige um pequeno endpoint de proxy no Next, já que cookies `httpOnly` não são legíveis por `fetch` do cliente).
 
+## 6.1 Acesso por obra (TI de obra)
+
+Cada usuário tem, no cadastro (**Configurações → Usuários → Editar → Obras com acesso**), ou **Todas as obras** (Matriz) ou uma lista de obras / centros de custo, agrupadas por filial (CNPJ). Administrador sempre vê tudo.
+
+**Obra atual do equipamento (`Asset.obraId`).** É onde o equipamento está fisicamente, incluindo o estoque da obra. O escopo de acesso usa este campo.
+
+| Situação | `obraId` |
+|---|---|
+| Entrega ou transferência com obra | passa a ser essa obra |
+| Devolução ao estoque, manutenção, descarte | não muda (fica no estoque da obra) |
+| Devolução à locadora | `null` (só a Matriz vê) |
+| Guia de entrega | obra da guia (inclusive notebook que voltou a ser locado: o mesmo cadastro é reativado pelo nº de série) |
+| Extrato de locação (cria/move) | obra do extrato |
+
+A migração `20261211120000_acesso_por_obra` preencheu o campo de cada ativo não devolvido, buscando a obra nesta ordem: alocação ativa, última alocação com obra, nome do cliente, e por fim a obra da sede.
+
+**O que o TI de obra pode fazer.** Somente com as obras liberadas para ele:
+- telas: Dashboard, Ativos, Importar / Conciliar Extrato, Importar Guia de Entrega, Relatórios e Configurações (só a própria senha);
+- ver e operar os ativos: cadastrar, entregar, devolver, termos, anexos, manutenção, transferir entre obras dele;
+- importar e gravar o extrato e a guia de entrega, com valores.
+
+As demais telas (contratos, fornecedores, clientes e obras, preços, financeiro, conciliação bancária) são da Matriz.
+
+**Como o bloqueio funciona.**
+- `JwtStrategy` relê o usuário do banco a cada requisição, então mudar a liberação ou desativar o usuário vale na hora.
+- `RolesGuard` nega toda rota que não tenha `@AllowObraRestricted()`. Essas rotas filtram pelo escopo, com os helpers de `src/common/auth/obra-scope.ts`.
+- Ativo de outra obra responde **404**.
+- Extrato ou guia de obra não liberada, ou de obra/CNPJ ainda não cadastrado, responde **403**. O TI de obra não cria cliente, filial nem obra.
+- No dashboard do TI de obra, os cartões de custo e de conciliação bancária ficam ocultos (`scopedToObras: true`).
+
+**Acesso fora da sede.** O acesso é pela VPN WireGuard das filiais. O nome `portalti.doisa.com` precisa resolver para `10.0.0.8` a partir das obras.
+
 ## 7. Próximos passos sugeridos
 
 Com os módulos A, B, C (partes 1, 2 e 3 — invoices/rateio, conciliação bancária e importação automática de extrato de locação, incluindo tipos de equipamento, transferência/manutenção, relatório mensal e a aba de exportação de relatórios em XLSX/PDF — seção 4) e D (Dashboard, ligado a `GET /dashboard/summary`) implementados de ponta a ponta — backend com CRUD/agregação real e frontend consumindo a API —, o que resta é: (1) um `UsersModule` com CRUD de usuários pela UI (hoje só existem via `prisma/seed.ts` ou inserindo direto no banco); (2) o job de alertas de vencimento de contrato (30/15/7 dias) com `@nestjs/schedule` e um `@Cron('0 8 * * *')` diário que varre `Contract.endDate` e faz `upsert` em `ContractAlert`, respeitando a constraint `@@unique([contractId, threshold])` do schema — hoje o endpoint `GET /contracts/expiring` já existe, só falta o disparo automático (e-mail/notificação) em cima dele; (3) o importador de extrato de locação (seção 3.2) hoje suporta o layout LOCAinfo/AM Serviços — se a empresa tiver outras locadoras com layouts diferentes, cada uma precisará de seu próprio `*-statement-parser.service.ts` (a lógica de cascata de upserts em `LeaseImportService` já é reaproveitável, só o parser muda); (4) não existe ainda um endpoint para **editar** um Site (obra/filial) já criado — hoje ele só é criado automaticamente pela importação (`clientId`, `name`, `costCenterLabel`, endereço/contato) ou manualmente via `POST /clients/:id/sites`, mas corrigir um nome ou completar um endereço depois exige alterar direto no banco; um `PATCH /clients/sites/:id` simples resolveria.

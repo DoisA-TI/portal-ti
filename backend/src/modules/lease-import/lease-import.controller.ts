@@ -8,6 +8,8 @@ import { LeaseImportOptionsDto } from './dto/lease-import-options.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AllowObraRestricted, AuthUser } from '../../common/auth/obra-scope';
 
 function toOptions(body: LeaseImportOptionsDto | undefined): LeaseImportOptions {
   return {
@@ -21,6 +23,8 @@ function toOptions(body: LeaseImportOptionsDto | undefined): LeaseImportOptions 
 @ApiTags('Importação de Extrato de Locação')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard)
+// TI de obra confere e grava o extrato das obras liberadas para ele (o serviço barra as demais).
+@AllowObraRestricted()
 @Controller('lease-import')
 export class LeaseImportController {
   constructor(private readonly leaseImportService: LeaseImportService) {}
@@ -31,12 +35,16 @@ export class LeaseImportController {
    * esse endpoint para o usuário conferir antes de confirmar.
    */
   @Post('preview')
-  @Roles(UserRole.ADMIN, UserRole.FINANCEIRO)
+  @Roles(UserRole.ADMIN, UserRole.FINANCEIRO, UserRole.SUPORTE)
   @ApiOperation({ summary: 'Lê um extrato de locação em PDF e retorna uma prévia (sem gravar no banco)' })
   @ApiConsumes('multipart/form-data')
   @UseInterceptors(FileInterceptor('file'))
-  async preview(@UploadedFile() file: Express.Multer.File, @Body() body: LeaseImportOptionsDto) {
-    return this.leaseImportService.preview(file, toOptions(body));
+  async preview(
+    @UploadedFile() file: Express.Multer.File,
+    @Body() body: LeaseImportOptionsDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.leaseImportService.preview(file, toOptions(body), user);
   }
 
   /**
@@ -46,11 +54,15 @@ export class LeaseImportController {
    * extrato atualiza em vez de duplicar.
    */
   @Post('execute')
-  @Roles(UserRole.ADMIN, UserRole.FINANCEIRO)
+  @Roles(UserRole.ADMIN, UserRole.FINANCEIRO, UserRole.SUPORTE)
   @ApiOperation({ summary: 'Confirma a importação: grava Cliente/Site/Fornecedor/Contrato/Fatura/Ativos no banco' })
   @ApiConsumes('multipart/form-data')
   @UseInterceptors(FileInterceptor('file'))
-  async execute(@UploadedFile() file: Express.Multer.File, @Body() body: LeaseImportOptionsDto) {
-    return this.leaseImportService.execute(file, toOptions(body));
+  async execute(
+    @UploadedFile() file: Express.Multer.File,
+    @Body() body: LeaseImportOptionsDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.leaseImportService.execute(file, toOptions(body), user);
   }
 }

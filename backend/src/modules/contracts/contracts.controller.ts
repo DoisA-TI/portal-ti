@@ -5,6 +5,8 @@ import { CreateContractDto } from './dto/create-contract.dto';
 import { UpdateContractDto } from './dto/update-contract.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
+import { AllowObraRestricted, AuthUser } from '../../common/auth/obra-scope';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole } from '@prisma/client';
 
@@ -23,9 +25,10 @@ export class ContractsController {
   }
 
   @Get()
+  @AllowObraRestricted() // lista filtrada pelas obras do usuário (formulário de ativos)
   @ApiOperation({ summary: 'Lista contratos (com dias até o vencimento)' })
-  findAll() {
-    return this.contractsService.findAll();
+  findAll(@CurrentUser() user: AuthUser) {
+    return this.contractsService.findAll(user);
   }
 
   @Get('expiring')

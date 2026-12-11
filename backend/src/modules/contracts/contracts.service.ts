@@ -1,5 +1,6 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AuthUser, isRestricted } from '../../common/auth/obra-scope';
 import { CreateContractDto } from './dto/create-contract.dto';
 import { UpdateContractDto } from './dto/update-contract.dto';
 
@@ -30,8 +31,12 @@ export class ContractsService {
     });
   }
 
-  async findAll() {
+  async findAll(user?: AuthUser) {
     const contracts = await this.prisma.contract.findMany({
+      // TI de obra: contratos das obras dele (pela obra do contrato ou dos equipamentos).
+      ...(isRestricted(user) && {
+        where: { OR: [{ obraId: { in: user.obraIds } }, { assets: { some: { obraId: { in: user.obraIds } } } }] },
+      }),
       orderBy: { endDate: 'asc' },
       include: { supplier: true, _count: { select: { assets: true } } },
     });

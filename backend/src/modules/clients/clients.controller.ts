@@ -10,6 +10,8 @@ import { UpdateSiteDto } from './dto/update-site.dto';
 import { MergeObraDto } from './dto/merge-obra.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
+import { AllowObraRestricted, AuthUser } from '../../common/auth/obra-scope';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 
 @ApiTags('Clientes e Obras')
@@ -32,9 +34,10 @@ export class ClientsController {
   }
 
   @Get('obras')
+  @AllowObraRestricted() // TI de obra recebe só as obras liberadas para ele
   @ApiOperation({ summary: 'Lista todas as obras/centros de custo (achatado, para dropdowns de alocação)' })
-  findAllObras() {
-    return this.clientsService.findAllObras();
+  findAllObras(@CurrentUser() user: AuthUser) {
+    return this.clientsService.findAllObras(user);
   }
 
   @Get(':id')

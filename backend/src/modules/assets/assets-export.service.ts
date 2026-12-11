@@ -5,6 +5,8 @@ import PDFDocument from 'pdfkit';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AuthUser, assetScopeWhere } from '../../common/auth/obra-scope';
+import { assetFilterWhere } from './assets.service';
 
 export type ExportFormat = 'xlsx' | 'pdf';
 
@@ -206,8 +208,8 @@ function dataPorExtenso(d: Date, utc = false): string {
 export class AssetsExportService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async generate(format: ExportFormat, filters: ExportFilters): Promise<ExportResult> {
-    const rows = await this.fetchRows(filters);
+  async generate(format: ExportFormat, filters: ExportFilters, user?: AuthUser): Promise<ExportResult> {
+    const rows = await this.fetchRows(filters, user);
     const summary = this.summarize(rows);
     const filterSummary = await this.describeFilters(filters);
     const stamp = new Date().toISOString().slice(0, 10);
@@ -229,25 +231,10 @@ export class AssetsExportService {
     };
   }
 
-  private async fetchRows(f: ExportFilters): Promise<ExportRow[]> {
-    const where: Prisma.AssetWhereInput = f.ids?.length
-      ? { id: { in: f.ids } }
-      : {
-          ...(f.status && { status: f.status }),
-          ...(f.ownership && { ownership: f.ownership }),
-          ...(f.type && { type: f.type }),
-          ...(f.contractId && { contractId: f.contractId }),
-          ...(f.siteId && { allocations: { some: { isActive: true, siteId: f.siteId } } }),
-          ...(f.obraId && { allocations: { some: { isActive: true, obraId: f.obraId } } }),
-          ...(f.search && {
-            OR: [
-              { assetTag: { contains: f.search, mode: 'insensitive' } },
-              { serialNumber: { contains: f.search, mode: 'insensitive' } },
-              { brand: { contains: f.search, mode: 'insensitive' } },
-              { model: { contains: f.search, mode: 'insensitive' } },
-            ],
-          }),
-        };
+  private async fetchRows(f: ExportFilters, user?: AuthUser): Promise<ExportRow[]> {
+    const filterWhere: Prisma.AssetWhereInput = f.ids?.length ? { id: { in: f.ids } } : assetFilterWhere(f);
+    // O escopo de obra vale também para a seleção manual por ids.
+    const where: Prisma.AssetWhereInput = { AND: [assetScopeWhere(user), filterWhere] };
 
     const assets = await this.prisma.asset.findMany({
       where,

@@ -1,10 +1,17 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { AssetAttachmentType, AssetOwnership, AssetStatus, AssetType, MovementType } from '@prisma/client';
+import { AssetAttachmentType, AssetOwnership, AssetStatus, AssetType, MovementType, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EquipmentPricingService } from '../equipment-pricing/equipment-pricing.service';
 import { StorageService } from '../../common/storage/storage.service';
 import { CreateAssetDto } from './dto/create-asset.dto';
 import { normalizeAssetTag, normalizeSerial } from '../../common/utils/asset-identifiers';
+import {
+  AuthUser,
+  assertAssetAccess,
+  assertObraAccess,
+  assetScopeWhere,
+  isRestricted,
+} from '../../common/auth/obra-scope';
 import { UpdateAssetDto } from './dto/update-asset.dto';
 import {
   AllocateAssetDto,
@@ -17,17 +24,44 @@ import {
   DiscardAssetDto,
 } from './dto/allocate-asset.dto';
 
-interface FindAllFilters {
+export interface FindAllFilters {
   status?: AssetStatus;
   ownership?: AssetOwnership;
   type?: AssetType;
   contractId?: string;
-  /** Estabelecimento (CNPJ) — só é alcançável via a alocação ATIVA do ativo. */
+  /** Estabelecimento (CNPJ) — pela obra atual do ativo ou pela alocação ativa (legado, sem obra). */
   siteId?: string;
-  /** Obra / centro de custo — via a alocação ATIVA do ativo. Tem prioridade sobre siteId. */
+  /** Obra / centro de custo atual do ativo (inclui o estoque da obra). Tem prioridade sobre siteId. */
   obraId?: string;
   /** Busca livre por tag, número de série, marca ou modelo. */
   search?: string;
+}
+
+/** Filtros da tela de ativos (sem o escopo de obra do usuário — ver assetScopeWhere). */
+export function assetFilterWhere(filters: FindAllFilters): Prisma.AssetWhereInput {
+  const and: Prisma.AssetWhereInput[] = [];
+  if (filters.status) and.push({ status: filters.status });
+  if (filters.ownership) and.push({ ownership: filters.ownership });
+  if (filters.type) and.push({ type: filters.type });
+  if (filters.contractId) and.push({ contractId: filters.contractId });
+  if (filters.obraId) {
+    and.push({ obraId: filters.obraId });
+  } else if (filters.siteId) {
+    and.push({
+      OR: [{ obra: { siteId: filters.siteId } }, { allocations: { some: { isActive: true, siteId: filters.siteId } } }],
+    });
+  }
+  if (filters.search) {
+    and.push({
+      OR: [
+        { assetTag: { contains: filters.search, mode: 'insensitive' } },
+        { serialNumber: { contains: filters.search, mode: 'insensitive' } },
+        { brand: { contains: filters.search, mode: 'insensitive' } },
+        { model: { contains: filters.search, mode: 'insensitive' } },
+      ],
+    });
+  }
+  return { AND: and };
 }
 
 /** Responsável é opcional em toda a tela de ativos — em branco é gravado como "Não informado". */
@@ -43,7 +77,13 @@ export class AssetsService {
     private readonly storage: StorageService,
   ) {}
 
-  async create(dto: CreateAssetDto, userId?: string) {
+  async create(dto: CreateAssetDto, user?: AuthUser) {
+    const userId = user?.id;
+    // TI de obra só cadastra equipamento numa obra liberada para ele.
+    if (isRestricted(user) && !dto.obraId) {
+      throw new BadRequestException('Informe a obra onde o equipamento está.');
+    }
+    assertObraAccess(user, dto.obraId);
     if (dto.ownership === AssetOwnership.LOCADO && !dto.contractId) {
       throw new BadRequestException('Ativos locados precisam informar o contrato de origem');
     }
@@ -70,7 +110,7 @@ export class AssetsService {
       data: {
         ...(assetData as any),
         priceTierId: tier?.id ?? null,
-        ...(obraId && { status: AssetStatus.EM_USO }),
+        ...(obraId && { status: AssetStatus.EM_USO, obraId }),
       },
     });
 
@@ -97,32 +137,14 @@ export class AssetsService {
     return asset;
   }
 
-  async findAll(filters: FindAllFilters) {
+  async findAll(filters: FindAllFilters, user?: AuthUser) {
     return this.prisma.asset.findMany({
-      where: {
-        ...(filters.status && { status: filters.status }),
-        ...(filters.ownership && { ownership: filters.ownership }),
-        ...(filters.type && { type: filters.type }),
-        ...(filters.contractId && { contractId: filters.contractId }),
-        ...(filters.siteId && {
-          allocations: { some: { isActive: true, siteId: filters.siteId } },
-        }),
-        ...(filters.obraId && {
-          allocations: { some: { isActive: true, obraId: filters.obraId } },
-        }),
-        ...(filters.search && {
-          OR: [
-            { assetTag: { contains: filters.search, mode: 'insensitive' } },
-            { serialNumber: { contains: filters.search, mode: 'insensitive' } },
-            { brand: { contains: filters.search, mode: 'insensitive' } },
-            { model: { contains: filters.search, mode: 'insensitive' } },
-          ],
-        }),
-      },
+      where: { AND: [assetScopeWhere(user), assetFilterWhere(filters)] },
       include: {
         supplier: true,
         contract: true,
         priceTier: true,
+        obra: { include: { site: true } },
         allocations: {
           where: { isActive: true },
           take: 1,
@@ -134,13 +156,16 @@ export class AssetsService {
   }
 
   /** Busca exata por nº de série — usado pela leitura de código de barras (bipador), que lê o mesmo nº de série já impresso pelo fabricante embaixo do equipamento. */
-  async findBySerial(serialNumber: string) {
+  async findBySerial(serialNumber: string, user?: AuthUser) {
     const asset = await this.prisma.asset.findFirst({
-      where: { serialNumber: { equals: normalizeSerial(serialNumber), mode: 'insensitive' } },
+      where: {
+        AND: [assetScopeWhere(user), { serialNumber: { equals: normalizeSerial(serialNumber), mode: 'insensitive' } }],
+      },
       include: {
         supplier: true,
         contract: true,
         priceTier: true,
+        obra: { include: { site: true } },
         allocations: {
           where: { isActive: true },
           take: 1,
@@ -152,13 +177,15 @@ export class AssetsService {
     return asset;
   }
 
-  async findOne(id: string) {
+  /** Detalhe do ativo. Com `user`, ativo de obra não liberada responde 404. */
+  async findOne(id: string, user?: AuthUser) {
     const asset = await this.prisma.asset.findUnique({
       where: { id },
       include: {
         supplier: true,
         contract: true,
         priceTier: true,
+        obra: { include: { site: true } },
         allocations: {
           orderBy: { deliveryDate: 'desc' },
           include: { site: true, obra: true, department: true },
@@ -168,11 +195,12 @@ export class AssetsService {
       },
     });
     if (!asset) throw new NotFoundException('Ativo não encontrado');
+    assertAssetAccess(user, asset);
     return asset;
   }
 
-  async update(id: string, dto: UpdateAssetDto) {
-    const current = await this.findOne(id);
+  async update(id: string, dto: UpdateAssetDto, user?: AuthUser) {
+    const current = await this.findOne(id, user);
 
     if (dto.assetTag !== undefined) dto.assetTag = normalizeAssetTag(dto.assetTag);
     if (dto.serialNumber !== undefined) dto.serialNumber = normalizeSerial(dto.serialNumber);
@@ -220,8 +248,8 @@ export class AssetsService {
     }
   }
 
-  async remove(id: string) {
-    await this.findOne(id);
+  async remove(id: string, user?: AuthUser) {
+    await this.findOne(id, user);
     try {
       return await this.prisma.asset.delete({ where: { id } });
     } catch {
@@ -244,8 +272,10 @@ export class AssetsService {
   }
 
   /** Entrega o ativo para um colaborador/cliente/departamento/obra */
-  async allocate(assetId: string, dto: AllocateAssetDto, userId: string) {
-    const asset = await this.findOne(assetId);
+  async allocate(assetId: string, dto: AllocateAssetDto, user: AuthUser) {
+    const userId = user.id;
+    const asset = await this.findOne(assetId, user);
+    assertObraAccess(user, dto.obraId ?? asset.obraId);
 
     const activeAllocation = await this.prisma.assetAllocation.findFirst({
       where: { assetId, isActive: true },
@@ -291,7 +321,12 @@ export class AssetsService {
       },
     });
 
-    await this.prisma.asset.update({ where: { id: assetId }, data: { status: AssetStatus.EM_USO } });
+    // A obra da entrega passa a ser a obra atual do equipamento (sem obra
+    // informada — ex.: entrega a um departamento —, ele continua onde estava).
+    await this.prisma.asset.update({
+      where: { id: assetId },
+      data: { status: AssetStatus.EM_USO, ...(dto.obraId && { obraId: dto.obraId }) },
+    });
 
     return allocation;
   }
@@ -307,8 +342,8 @@ export class AssetsService {
    * não se sabe quem ficou com ele (campo enviado em branco vira
    * "Não informado" novamente, em vez de salvar uma string vazia).
    */
-  async updateAssignedTo(assetId: string, dto: UpdateAssignedToDto) {
-    await this.findOne(assetId);
+  async updateAssignedTo(assetId: string, dto: UpdateAssignedToDto, user?: AuthUser) {
+    await this.findOne(assetId, user);
     const activeAllocation = await this.prisma.assetAllocation.findFirst({
       where: { assetId, isActive: true },
     });
@@ -334,8 +369,10 @@ export class AssetsService {
    * dashboard. Um ativo PRÓPRIO simplesmente volta para o estoque, sem
    * nenhum contrato envolvido.
    */
-  async returnAsset(assetId: string, dto: ReturnAssetDto, userId: string) {
-    const asset = await this.findOne(assetId);
+  async returnAsset(assetId: string, dto: ReturnAssetDto, user: AuthUser) {
+    const userId = user.id;
+    // Volta para o estoque DA MESMA OBRA: a obra atual do ativo não muda.
+    const asset = await this.findOne(assetId, user);
     const activeAllocation = await this.prisma.assetAllocation.findFirst({
       where: { assetId, isActive: true },
     });
@@ -388,8 +425,9 @@ export class AssetsService {
    * ocioso, sem alocação para fechar) — o destino é sempre DEVOLVIDO, que
    * `findIdle()` não considera mais ocioso/gerando custo.
    */
-  async returnToSupplier(assetId: string, dto: ReturnToSupplierDto, userId: string) {
-    const asset = await this.findOne(assetId);
+  async returnToSupplier(assetId: string, dto: ReturnToSupplierDto, user: AuthUser) {
+    const userId = user.id;
+    const asset = await this.findOne(assetId, user);
     if (asset.ownership !== AssetOwnership.LOCADO) {
       throw new BadRequestException('Só é possível devolver à locadora ativos locados');
     }
@@ -425,7 +463,9 @@ export class AssetsService {
       },
     });
 
-    return this.prisma.asset.update({ where: { id: assetId }, data: { status: AssetStatus.DEVOLVIDO } });
+    // Na locadora o equipamento não está em obra nenhuma (só a Matriz vê). Se
+    // voltar a ser locado, a guia de entrega reativa este mesmo cadastro na obra nova.
+    return this.prisma.asset.update({ where: { id: assetId }, data: { status: AssetStatus.DEVOLVIDO, obraId: null } });
   }
 
   /**
@@ -435,8 +475,11 @@ export class AssetsService {
    * evita ter que devolver e alocar de novo manualmente, e registra os dois
    * lados da movimentação no histórico.
    */
-  async transfer(assetId: string, dto: TransferAssetDto, userId: string) {
-    const asset = await this.findOne(assetId);
+  async transfer(assetId: string, dto: TransferAssetDto, user: AuthUser) {
+    const userId = user.id;
+    const asset = await this.findOne(assetId, user);
+    // TI de obra só transfere entre obras liberadas para ele.
+    assertObraAccess(user, dto.obraId ?? asset.obraId, 'A obra de destino não está liberada para o seu usuário.');
     const activeAllocation = await this.prisma.assetAllocation.findFirst({
       where: { assetId, isActive: true },
       include: { site: true, obra: true },
@@ -483,7 +526,10 @@ export class AssetsService {
       },
     });
 
-    await this.prisma.asset.update({ where: { id: assetId }, data: { status: AssetStatus.EM_USO } });
+    await this.prisma.asset.update({
+      where: { id: assetId },
+      data: { status: AssetStatus.EM_USO, ...(dto.obraId && { obraId: dto.obraId }) },
+    });
 
     return newAllocation;
   }
@@ -495,8 +541,9 @@ export class AssetsService {
    * deliberada para não deixar um responsável "fantasma" vinculado a um
    * equipamento que está fisicamente na assistência técnica.
    */
-  async sendToMaintenance(assetId: string, dto: SendToMaintenanceDto, userId: string) {
-    const asset = await this.findOne(assetId);
+  async sendToMaintenance(assetId: string, dto: SendToMaintenanceDto, user: AuthUser) {
+    const userId = user.id;
+    const asset = await this.findOne(assetId, user);
     const activeAllocation = await this.prisma.assetAllocation.findFirst({
       where: { assetId, isActive: true },
     });
@@ -524,8 +571,9 @@ export class AssetsService {
   }
 
   /** Retorna o ativo da manutenção para o estoque, pronto para nova alocação. */
-  async returnFromMaintenance(assetId: string, dto: ReturnFromMaintenanceDto, userId: string) {
-    const asset = await this.findOne(assetId);
+  async returnFromMaintenance(assetId: string, dto: ReturnFromMaintenanceDto, user: AuthUser) {
+    const userId = user.id;
+    const asset = await this.findOne(assetId, user);
     if (asset.status !== AssetStatus.MANUTENCAO) {
       throw new BadRequestException('Este ativo não está em manutenção');
     }
@@ -552,8 +600,9 @@ export class AssetsService {
    * pro estoque depois. O cadastro e o histórico continuam consultáveis
    * (mesmo raciocínio de DEVOLVIDO), só não conta mais como disponível.
    */
-  async discard(assetId: string, dto: DiscardAssetDto, userId: string) {
-    const asset = await this.findOne(assetId);
+  async discard(assetId: string, dto: DiscardAssetDto, user: AuthUser) {
+    const userId = user.id;
+    const asset = await this.findOne(assetId, user);
     if (asset.status === AssetStatus.DESCARTADO) {
       throw new BadRequestException('Este ativo já está descartado');
     }
@@ -590,12 +639,13 @@ export class AssetsService {
    * "Equipamentos Ociosos" do Dashboard (Módulo D), pois representam custo
    * de locação sem uso.
    */
-  async findIdle(minDays = 15) {
+  async findIdle(minDays = 15, user?: AuthUser) {
     const threshold = new Date();
     threshold.setDate(threshold.getDate() - minDays);
 
     const idle = await this.prisma.asset.findMany({
       where: {
+        ...assetScopeWhere(user),
         status: AssetStatus.ESTOQUE,
         ownership: AssetOwnership.LOCADO,
         updatedAt: { lte: threshold },
@@ -612,7 +662,7 @@ export class AssetsService {
   }
 
   /** Ativo + alocação ativa, para montar o termo de responsabilidade (400 se não houver alocação ativa). */
-  async findActiveAllocationForTermo(assetId: string) {
+  async findActiveAllocationForTermo(assetId: string, user?: AuthUser) {
     const asset = await this.prisma.asset.findUnique({
       where: { id: assetId },
       include: {
@@ -625,6 +675,7 @@ export class AssetsService {
       },
     });
     if (!asset) throw new NotFoundException('Ativo não encontrado');
+    assertAssetAccess(user, asset);
 
     const allocation = asset.allocations[0];
     if (!allocation) {
@@ -640,7 +691,7 @@ export class AssetsService {
    * notebook que já voltou ao estoque antes de seguir para a locadora, ou um
    * termo que precisa ser reimpresso depois de a devolução já ter sido registrada.
    */
-  async findAllocationForTermoDevolucao(assetId: string) {
+  async findAllocationForTermoDevolucao(assetId: string, user?: AuthUser) {
     const asset = await this.prisma.asset.findUnique({
       where: { id: assetId },
       include: {
@@ -653,6 +704,7 @@ export class AssetsService {
       },
     });
     if (!asset) throw new NotFoundException('Ativo não encontrado');
+    assertAssetAccess(user, asset);
 
     const allocation = asset.allocations[0];
     if (!allocation) {
@@ -663,8 +715,9 @@ export class AssetsService {
   }
 
   /** Anexa um arquivo (foto, nota fiscal, termo assinado, etc.) ao cadastro do ativo. */
-  async addAttachment(assetId: string, file: Express.Multer.File, type: AssetAttachmentType, userId: string) {
-    await this.findOne(assetId);
+  async addAttachment(assetId: string, file: Express.Multer.File, type: AssetAttachmentType, user: AuthUser) {
+    const userId = user.id;
+    await this.findOne(assetId, user);
     const fileKey = await this.storage.save(file, 'attachments');
     return this.prisma.assetAttachment.create({
       data: {
@@ -679,21 +732,22 @@ export class AssetsService {
     });
   }
 
-  private async findAttachmentOrThrow(assetId: string, attachmentId: string) {
+  private async findAttachmentOrThrow(assetId: string, attachmentId: string, user?: AuthUser) {
+    await this.findOne(assetId, user);
     const attachment = await this.prisma.assetAttachment.findFirst({ where: { id: attachmentId, assetId } });
     if (!attachment) throw new NotFoundException('Anexo não encontrado');
     return attachment;
   }
 
   /** Devolve os bytes de um anexo para download (o controller monta o Content-Type/Content-Disposition). */
-  async getAttachmentFile(assetId: string, attachmentId: string) {
-    const attachment = await this.findAttachmentOrThrow(assetId, attachmentId);
+  async getAttachmentFile(assetId: string, attachmentId: string, user?: AuthUser) {
+    const attachment = await this.findAttachmentOrThrow(assetId, attachmentId, user);
     const buffer = await this.storage.readFile(attachment.fileKey);
     return { attachment, buffer };
   }
 
-  async removeAttachment(assetId: string, attachmentId: string) {
-    const attachment = await this.findAttachmentOrThrow(assetId, attachmentId);
+  async removeAttachment(assetId: string, attachmentId: string, user?: AuthUser) {
+    const attachment = await this.findAttachmentOrThrow(assetId, attachmentId, user);
     await this.prisma.assetAttachment.delete({ where: { id: attachmentId } });
     await this.storage.deleteFile(attachment.fileKey);
     return attachment;

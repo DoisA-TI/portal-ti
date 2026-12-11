@@ -22,10 +22,12 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AllowObraRestricted, AuthUser } from '../../common/auth/obra-scope';
 
 @ApiTags('Ativos')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard)
+@AllowObraRestricted() // TI de obra opera os ativos das obras dele (o serviço filtra)
 @Controller('assets')
 export class AssetsController {
   constructor(
@@ -36,8 +38,8 @@ export class AssetsController {
   @Post()
   @Roles(UserRole.ADMIN, UserRole.SUPORTE)
   @ApiOperation({ summary: 'Cadastra um novo ativo (notebook, impressora, etc.)' })
-  create(@Body() dto: CreateAssetDto, @CurrentUser() user: { id: string }) {
-    return this.assetsService.create(dto, user.id);
+  create(@Body() dto: CreateAssetDto, @CurrentUser() user: AuthUser) {
+    return this.assetsService.create(dto, user);
   }
 
   @Get()
@@ -53,14 +55,15 @@ export class AssetsController {
     @Query('siteId') siteId?: string,
     @Query('obraId') obraId?: string,
     @Query('search') search?: string,
+    @CurrentUser() user?: AuthUser,
   ) {
-    return this.assetsService.findAll({ status, ownership, type, contractId, siteId, obraId, search });
+    return this.assetsService.findAll({ status, ownership, type, contractId, siteId, obraId, search }, user);
   }
 
   @Get('idle')
   @ApiOperation({ summary: 'Lista ativos locados parados em estoque (ociosos)' })
-  findIdle(@Query('minDays') minDays?: number) {
-    return this.assetsService.findIdle(Number(minDays) || 15);
+  findIdle(@Query('minDays') minDays?: number, @CurrentUser() user?: AuthUser) {
+    return this.assetsService.findIdle(Number(minDays) || 15, user);
   }
 
   @Get('export')
@@ -79,6 +82,7 @@ export class AssetsController {
     @Query('obraId') obraId?: string,
     @Query('search') search?: string,
     @Query('ids') ids?: string,
+    @CurrentUser() user?: AuthUser,
   ) {
     const fmt: ExportFormat = format === 'pdf' ? 'pdf' : 'xlsx';
     const idList = ids
@@ -94,7 +98,7 @@ export class AssetsController {
       obraId,
       search,
       ids: idList,
-    });
+    }, user);
 
     res.set({
       'Content-Type': contentType,
@@ -109,35 +113,35 @@ export class AssetsController {
     summary:
       'Busca exata por nº de série — usado pela leitura de código de barras (bipador), que lê o mesmo nº de série já impresso pelo fabricante embaixo do equipamento',
   })
-  findBySerial(@Param('serialNumber') serialNumber: string) {
-    return this.assetsService.findBySerial(serialNumber);
+  findBySerial(@Param('serialNumber') serialNumber: string, @CurrentUser() user: AuthUser) {
+    return this.assetsService.findBySerial(serialNumber, user);
   }
 
   @Get(':id')
   @ApiOperation({ summary: 'Detalha um ativo: alocações e histórico de movimentação' })
-  findOne(@Param('id') id: string) {
-    return this.assetsService.findOne(id);
+  findOne(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.assetsService.findOne(id, user);
   }
 
   @Patch(':id')
   @Roles(UserRole.ADMIN, UserRole.SUPORTE)
   @ApiOperation({ summary: 'Atualiza dados cadastrais de um ativo' })
-  update(@Param('id') id: string, @Body() dto: UpdateAssetDto) {
-    return this.assetsService.update(id, dto);
+  update(@Param('id') id: string, @Body() dto: UpdateAssetDto, @CurrentUser() user: AuthUser) {
+    return this.assetsService.update(id, dto, user);
   }
 
   @Delete(':id')
   @Roles(UserRole.ADMIN)
   @ApiOperation({ summary: 'Remove um ativo (se não houver histórico vinculado)' })
-  remove(@Param('id') id: string) {
-    return this.assetsService.remove(id);
+  remove(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.assetsService.remove(id, user);
   }
 
   @Post(':id/allocate')
   @Roles(UserRole.ADMIN, UserRole.SUPORTE)
   @ApiOperation({ summary: 'Entrega o ativo a um colaborador, departamento, obra/site ou cliente' })
-  allocate(@Param('id') id: string, @Body() dto: AllocateAssetDto, @CurrentUser() user: { id: string }) {
-    return this.assetsService.allocate(id, dto, user.id);
+  allocate(@Param('id') id: string, @Body() dto: AllocateAssetDto, @CurrentUser() user: AuthUser) {
+    return this.assetsService.allocate(id, dto, user);
   }
 
   @Patch(':id/assigned-to')
@@ -146,15 +150,15 @@ export class AssetsController {
     summary:
       'Corrige/preenche só o nome do responsável na alocação ativa atual (ex.: ativo importado do extrato de locação sem colaborador informado)',
   })
-  updateAssignedTo(@Param('id') id: string, @Body() dto: UpdateAssignedToDto) {
-    return this.assetsService.updateAssignedTo(id, dto);
+  updateAssignedTo(@Param('id') id: string, @Body() dto: UpdateAssignedToDto, @CurrentUser() user: AuthUser) {
+    return this.assetsService.updateAssignedTo(id, dto, user);
   }
 
   @Post(':id/return')
   @Roles(UserRole.ADMIN, UserRole.SUPORTE)
   @ApiOperation({ summary: 'Registra a devolução do ativo, liberando-o para estoque (contrato de locação, se houver, continua ativo)' })
-  returnAsset(@Param('id') id: string, @Body() dto: ReturnAssetDto, @CurrentUser() user: { id: string }) {
-    return this.assetsService.returnAsset(id, dto, user.id);
+  returnAsset(@Param('id') id: string, @Body() dto: ReturnAssetDto, @CurrentUser() user: AuthUser) {
+    return this.assetsService.returnAsset(id, dto, user);
   }
 
   @Post(':id/return-to-supplier')
@@ -163,16 +167,16 @@ export class AssetsController {
   returnToSupplier(
     @Param('id') id: string,
     @Body() dto: ReturnToSupplierDto,
-    @CurrentUser() user: { id: string },
+    @CurrentUser() user: AuthUser,
   ) {
-    return this.assetsService.returnToSupplier(id, dto, user.id);
+    return this.assetsService.returnToSupplier(id, dto, user);
   }
 
   @Post(':id/transfer')
   @Roles(UserRole.ADMIN, UserRole.SUPORTE)
   @ApiOperation({ summary: 'Transfere o ativo diretamente para outra obra/pessoa/departamento (devolve + realoca em um passo)' })
-  transfer(@Param('id') id: string, @Body() dto: TransferAssetDto, @CurrentUser() user: { id: string }) {
-    return this.assetsService.transfer(id, dto, user.id);
+  transfer(@Param('id') id: string, @Body() dto: TransferAssetDto, @CurrentUser() user: AuthUser) {
+    return this.assetsService.transfer(id, dto, user);
   }
 
   @Post(':id/maintenance/start')
@@ -181,9 +185,9 @@ export class AssetsController {
   sendToMaintenance(
     @Param('id') id: string,
     @Body() dto: SendToMaintenanceDto,
-    @CurrentUser() user: { id: string },
+    @CurrentUser() user: AuthUser,
   ) {
-    return this.assetsService.sendToMaintenance(id, dto, user.id);
+    return this.assetsService.sendToMaintenance(id, dto, user);
   }
 
   @Post(':id/maintenance/end')
@@ -192,16 +196,16 @@ export class AssetsController {
   returnFromMaintenance(
     @Param('id') id: string,
     @Body() dto: ReturnFromMaintenanceDto,
-    @CurrentUser() user: { id: string },
+    @CurrentUser() user: AuthUser,
   ) {
-    return this.assetsService.returnFromMaintenance(id, dto, user.id);
+    return this.assetsService.returnFromMaintenance(id, dto, user);
   }
 
   @Post(':id/discard')
   @Roles(UserRole.ADMIN, UserRole.SUPORTE)
   @ApiOperation({ summary: 'Dá baixa definitiva no ativo (defeito sem conserto viável, perda, etc.)' })
-  discard(@Param('id') id: string, @Body() dto: DiscardAssetDto, @CurrentUser() user: { id: string }) {
-    return this.assetsService.discard(id, dto, user.id);
+  discard(@Param('id') id: string, @Body() dto: DiscardAssetDto, @CurrentUser() user: AuthUser) {
+    return this.assetsService.discard(id, dto, user);
   }
 
   @Post(':id/attachments')
@@ -213,9 +217,9 @@ export class AssetsController {
     @Param('id') id: string,
     @UploadedFile() file: Express.Multer.File,
     @Body() dto: UploadAttachmentDto,
-    @CurrentUser() user: { id: string },
+    @CurrentUser() user: AuthUser,
   ) {
-    return this.assetsService.addAttachment(id, file, dto.type, user.id);
+    return this.assetsService.addAttachment(id, file, dto.type, user);
   }
 
   @Get(':id/attachments/:attachmentId/file')
@@ -224,8 +228,9 @@ export class AssetsController {
     @Param('id') id: string,
     @Param('attachmentId') attachmentId: string,
     @Res() res: Response,
+    @CurrentUser() user: AuthUser,
   ) {
-    const { attachment, buffer } = await this.assetsService.getAttachmentFile(id, attachmentId);
+    const { attachment, buffer } = await this.assetsService.getAttachmentFile(id, attachmentId, user);
     res.set({
       'Content-Type': attachment.mimeType,
       'Content-Disposition': `attachment; filename="${attachment.fileName}"`,
@@ -236,8 +241,8 @@ export class AssetsController {
 
   @Get(':id/termo')
   @ApiOperation({ summary: 'Gera o termo de responsabilidade (PDF) da alocação ativa do ativo' })
-  async downloadTermo(@Param('id') id: string, @Res() res: Response) {
-    const { asset, allocation } = await this.assetsService.findActiveAllocationForTermo(id);
+  async downloadTermo(@Param('id') id: string, @Res() res: Response, @CurrentUser() user: AuthUser) {
+    const { asset, allocation } = await this.assetsService.findActiveAllocationForTermo(id, user);
     const buffer = await this.assetsExportService.generateTermo(asset, allocation);
     res.set({
       'Content-Type': 'application/pdf',
@@ -252,8 +257,8 @@ export class AssetsController {
     summary:
       'Gera o termo de devolução (PDF) da alocação ativa do ativo — ou da última encerrada, se ele já foi devolvido',
   })
-  async downloadTermoDevolucao(@Param('id') id: string, @Res() res: Response) {
-    const { asset, allocation } = await this.assetsService.findAllocationForTermoDevolucao(id);
+  async downloadTermoDevolucao(@Param('id') id: string, @Res() res: Response, @CurrentUser() user: AuthUser) {
+    const { asset, allocation } = await this.assetsService.findAllocationForTermoDevolucao(id, user);
     const buffer = await this.assetsExportService.generateTermoDevolucao(asset, allocation);
     res.set({
       'Content-Type': 'application/pdf',
@@ -266,7 +271,7 @@ export class AssetsController {
   @Delete(':id/attachments/:attachmentId')
   @Roles(UserRole.ADMIN, UserRole.SUPORTE)
   @ApiOperation({ summary: 'Remove um anexo do ativo' })
-  removeAttachment(@Param('id') id: string, @Param('attachmentId') attachmentId: string) {
-    return this.assetsService.removeAttachment(id, attachmentId);
+  removeAttachment(@Param('id') id: string, @Param('attachmentId') attachmentId: string, @CurrentUser() user: AuthUser) {
+    return this.assetsService.removeAttachment(id, attachmentId, user);
   }
 }

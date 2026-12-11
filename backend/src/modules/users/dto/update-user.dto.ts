@@ -1,6 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
-import { IsBoolean, IsEnum, IsOptional, IsString, IsUUID, MinLength } from 'class-validator';
+import { ArrayUnique, IsArray, IsBoolean, IsEnum, IsOptional, IsString, IsUUID, MinLength } from 'class-validator';
 
 /**
  * Atualização de um usuário pelo ADMIN. Não troca senha (endpoint dedicado)
@@ -27,4 +27,19 @@ export class UpdateUserDto {
   @IsOptional()
   @IsUUID()
   departmentId?: string | null;
+
+  @ApiProperty({
+    required: false,
+    description: 'true = acessa todas as obras (Matriz). false = só as obras de obraIds. ADMIN sempre acessa todas.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  allObras?: boolean;
+
+  @ApiProperty({ required: false, type: [String], description: 'Obras (centros de custo) liberadas quando allObras = false' })
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  obraIds?: string[];
 }

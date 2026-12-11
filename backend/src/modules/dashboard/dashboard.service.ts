@@ -3,6 +3,7 @@ import { AssetOwnership } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AssetsService } from '../assets/assets.service';
 import { FinanceService } from '../finance/finance.service';
+import { AuthUser, assetScopeWhere, isRestricted } from '../../common/auth/obra-scope';
 
 const OWNERSHIP_LABEL: Record<AssetOwnership, 'Próprio' | 'Locado'> = {
   PROPRIO: 'Próprio',
@@ -23,19 +24,23 @@ export class DashboardService {
    * faturas reais), taxa de conciliação automática, evolução de custo dos
    * últimos meses, distribuição por status e os equipamentos ociosos.
    */
-  async getSummary() {
+  async getSummary(user?: AuthUser) {
+    // TI de obra: contagens só das obras dele; custos e conciliação bancária
+    // (da empresa toda) ficam de fora — a tela esconde esses cartões.
+    const scope = assetScopeWhere(user);
+    const restricted = isRestricted(user);
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
     const [totalAssets, locadoCount, proprioCount, newAssetsThisMonth, statusGroups] = await Promise.all([
-      this.prisma.asset.count(),
-      this.prisma.asset.count({ where: { ownership: AssetOwnership.LOCADO } }),
-      this.prisma.asset.count({ where: { ownership: AssetOwnership.PROPRIO } }),
-      this.prisma.asset.count({ where: { createdAt: { gte: startOfMonth } } }),
-      this.prisma.asset.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.asset.count({ where: scope }),
+      this.prisma.asset.count({ where: { ...scope, ownership: AssetOwnership.LOCADO } }),
+      this.prisma.asset.count({ where: { ...scope, ownership: AssetOwnership.PROPRIO } }),
+      this.prisma.asset.count({ where: { ...scope, createdAt: { gte: startOfMonth } } }),
+      this.prisma.asset.groupBy({ by: ['status'], where: scope, _count: { _all: true } }),
     ]);
 
-    const costSeries = await this.finance.monthlyCostSummary(8);
+    const costSeries = restricted ? [] : await this.finance.monthlyCostSummary(8);
     const currentMonthCost = costSeries.length > 0 ? costSeries[costSeries.length - 1].total : 0;
     const previousMonthCost = costSeries.length > 1 ? costSeries[costSeries.length - 2].total : null;
     const monthlyLeaseCostChangePct =
@@ -43,15 +48,19 @@ export class DashboardService {
         ? ((currentMonthCost - previousMonthCost) / previousMonthCost) * 100
         : null;
 
-    const [automaticMatches, totalMatches] = await Promise.all([
-      this.prisma.reconciliationMatch.count({ where: { matchType: 'AUTOMATICO' } }),
-      this.prisma.reconciliationMatch.count(),
-    ]);
+    const [automaticMatches, totalMatches] = restricted
+      ? [0, 0]
+      : await Promise.all([
+          this.prisma.reconciliationMatch.count({ where: { matchType: 'AUTOMATICO' } }),
+          this.prisma.reconciliationMatch.count(),
+        ]);
     const reconciliationRate = totalMatches > 0 ? (automaticMatches / totalMatches) * 100 : 0;
 
-    const idle = await this.assets.findIdle(15);
+    const idle = await this.assets.findIdle(15, user);
 
     return {
+      // true = TI de obra: sem custo mensal nem conciliação bancária.
+      scopedToObras: restricted,
       totalAssets,
       newAssetsThisMonth,
       locadoCount,

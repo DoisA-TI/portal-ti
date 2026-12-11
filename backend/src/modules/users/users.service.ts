@@ -24,6 +24,11 @@ const userSelect = {
   createdAt: true,
   updatedAt: true,
   department: { select: { id: true, name: true } },
+  allObras: true,
+  obras: {
+    select: { id: true, name: true, costCenterLabel: true, site: { select: { id: true, name: true } } },
+    orderBy: { name: 'asc' },
+  },
 } satisfies Prisma.UserSelect;
 
 @Injectable()
@@ -48,6 +53,7 @@ export class UsersService {
     if (exists) throw new ConflictException('Já existe um usuário com esse e-mail');
 
     if (dto.departmentId) await this.assertDepartmentExists(dto.departmentId);
+    const access = await this.resolveObraAccess(dto.role, dto.allObras ?? true, dto.obraIds ?? []);
 
     const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
     return this.prisma.user.create({
@@ -57,6 +63,8 @@ export class UsersService {
         role: dto.role,
         departmentId: dto.departmentId ?? null,
         passwordHash,
+        allObras: access.allObras,
+        obras: { connect: access.obraIds.map((id) => ({ id })) },
       },
       select: userSelect,
     });
@@ -83,6 +91,16 @@ export class UsersService {
 
     if (dto.departmentId) await this.assertDepartmentExists(dto.departmentId);
 
+    // Acesso por obra: recalculado quando muda o perfil, a opção "todas" ou a lista.
+    const touchesAccess = dto.role !== undefined || dto.allObras !== undefined || dto.obraIds !== undefined;
+    const access = touchesAccess
+      ? await this.resolveObraAccess(
+          dto.role ?? target.role,
+          dto.allObras ?? target.allObras,
+          dto.obraIds ?? target.obras.map((o) => o.id),
+        )
+      : null;
+
     return this.prisma.user.update({
       where: { id },
       data: {
@@ -90,6 +108,7 @@ export class UsersService {
         role: dto.role,
         active: dto.active,
         ...(dto.departmentId !== undefined && { departmentId: dto.departmentId }),
+        ...(access && { allObras: access.allObras, obras: { set: access.obraIds.map((id) => ({ id })) } }),
       },
       select: userSelect,
     });
@@ -136,6 +155,20 @@ export class UsersService {
       }
       throw err;
     }
+  }
+
+  /**
+   * ADMIN sempre acessa todas as obras. Para os demais, "todas" dispensa a
+   * lista; acesso restrito exige ao menos uma obra existente.
+   */
+  private async resolveObraAccess(role: UserRole, allObras: boolean, obraIds: string[]) {
+    if (role === UserRole.ADMIN || allObras) return { allObras: true, obraIds: [] as string[] };
+    if (!obraIds.length) {
+      throw new BadRequestException('Selecione ao menos uma obra para o usuário, ou marque "Todas as obras".');
+    }
+    const found = await this.prisma.obra.count({ where: { id: { in: obraIds } } });
+    if (found !== obraIds.length) throw new BadRequestException('Uma das obras selecionadas não existe mais — recarregue a tela.');
+    return { allObras: false, obraIds };
   }
 
   private async assertDepartmentExists(departmentId: string) {

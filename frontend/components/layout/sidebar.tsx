@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip';
+import { canOpenRoute, useAuth } from '@/contexts/auth-context';
 
 interface NavItem {
   label: string;
@@ -52,7 +53,10 @@ const NAV_ITEMS_FOOTER: NavItem[] = [{ label: 'Configurações', href: '/configu
  */
 export function Sidebar() {
   const pathname = usePathname();
+  const { user } = useAuth();
   const [collapsed, setCollapsed] = React.useState(false);
+  // TI de obra só vê as telas que pode abrir.
+  const navItems = NAV_ITEMS.filter((item) => canOpenRoute(user, item.href));
 
   React.useEffect(() => {
     const stored = localStorage.getItem('itam:sidebar-collapsed');
@@ -84,7 +88,7 @@ export function Sidebar() {
         </div>
 
         <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
-          {NAV_ITEMS.map((item) => (
+          {navItems.map((item) => (
             <SidebarLink key={item.href} item={item} active={pathname?.startsWith(item.href)} collapsed={collapsed} />
           ))}
         </nav>

@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { KeyRound, Plus, ShieldCheck, UserCog, Users } from 'lucide-react';
+import { Building2, KeyRound, Plus, ShieldCheck, UserCog, Users } from 'lucide-react';
 import { Header } from '@/components/layout/header';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -38,6 +38,22 @@ interface ManagedUser {
   active: boolean;
   createdAt: string;
   department: { id: string; name: string } | null;
+  /** false = só as obras em `obras` (TI de obra). */
+  allObras: boolean;
+  obras: { id: string; name: string; costCenterLabel: string | null; site: { id: string; name: string } }[];
+}
+
+interface ObraOption {
+  id: string;
+  name: string;
+  costCenterLabel: string | null;
+  site: { id: string; name: string };
+}
+
+/** Acesso por obra (centro de custo) — o que vai no cadastro do usuário. */
+interface ObraAccess {
+  allObras: boolean;
+  obraIds: string[];
 }
 
 const ROLE_LABELS: Record<Role, string> = {
@@ -182,6 +198,13 @@ function UsersManagementCard({ currentUserId }: { currentUserId: string }) {
   const [createOpen, setCreateOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<ManagedUser | null>(null);
   const [resetting, setResetting] = React.useState<ManagedUser | null>(null);
+  const [obras, setObras] = React.useState<ObraOption[]>([]);
+
+  React.useEffect(() => {
+    apiFetch<ObraOption[]>('/clients/obras')
+      .then(setObras)
+      .catch(() => setObras([]));
+  }, []);
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -227,6 +250,7 @@ function UsersManagementCard({ currentUserId }: { currentUserId: string }) {
                 <TableHead>Nome</TableHead>
                 <TableHead>E-mail</TableHead>
                 <TableHead>Perfil</TableHead>
+                <TableHead>Obras</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Criado em</TableHead>
                 <TableHead className="text-right">Ações</TableHead>
@@ -247,6 +271,9 @@ function UsersManagementCard({ currentUserId }: { currentUserId: string }) {
                       {u.role === 'ADMIN' && <ShieldCheck className="h-3.5 w-3.5 text-primary" />}
                       {ROLE_LABELS[u.role]}
                     </span>
+                  </TableCell>
+                  <TableCell>
+                    <ObrasAccessSummary user={u} />
                   </TableCell>
                   <TableCell>
                     <Badge variant={u.active ? 'secondary' : 'outline'}>
@@ -274,6 +301,7 @@ function UsersManagementCard({ currentUserId }: { currentUserId: string }) {
       </CardContent>
 
       <CreateUserDialog
+        obras={obras}
         open={createOpen}
         onOpenChange={setCreateOpen}
         onSaved={() => {
@@ -282,6 +310,7 @@ function UsersManagementCard({ currentUserId }: { currentUserId: string }) {
         }}
       />
       <EditUserDialog
+        obras={obras}
         user={editing}
         isSelf={editing?.id === currentUserId}
         onOpenChange={(open) => !open && setEditing(null)}
@@ -300,23 +329,28 @@ function UsersManagementCard({ currentUserId }: { currentUserId: string }) {
 }
 
 const emptyCreateForm = { name: '', email: '', password: '', role: 'SUPORTE' as Role };
+const fullAccess: ObraAccess = { allObras: true, obraIds: [] };
 
 function CreateUserDialog({
+  obras,
   open,
   onOpenChange,
   onSaved,
 }: {
+  obras: ObraOption[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
 }) {
   const [form, setForm] = React.useState(emptyCreateForm);
+  const [access, setAccess] = React.useState<ObraAccess>(fullAccess);
   const [error, setError] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
 
   React.useEffect(() => {
     if (open) {
       setForm(emptyCreateForm);
+      setAccess(fullAccess);
       setError(null);
     }
   }, [open]);
@@ -328,9 +362,13 @@ function CreateUserDialog({
       setError('A senha inicial precisa ter pelo menos 8 caracteres.');
       return;
     }
+    if (form.role !== 'ADMIN' && !access.allObras && access.obraIds.length === 0) {
+      setError('Selecione ao menos uma obra, ou marque "Todas as obras".');
+      return;
+    }
     setSubmitting(true);
     try {
-      await apiFetch('/users', { method: 'POST', body: JSON.stringify(form) });
+      await apiFetch('/users', { method: 'POST', body: JSON.stringify({ ...form, ...access }) });
       onSaved();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Não foi possível criar o usuário.');
@@ -393,6 +431,7 @@ function CreateUserDialog({
               </Select>
             </div>
           </div>
+          <ObraAccessField role={form.role} obras={obras} value={access} onChange={setAccess} />
           <p className="text-xs text-muted-foreground">
             Anote a senha inicial e repasse ao usuário — ele pode trocá-la depois em Configurações.
           </p>
@@ -408,11 +447,13 @@ function CreateUserDialog({
 }
 
 function EditUserDialog({
+  obras,
   user,
   isSelf,
   onOpenChange,
   onSaved,
 }: {
+  obras: ObraOption[];
   user: ManagedUser | null;
   isSelf: boolean;
   onOpenChange: (open: boolean) => void;
@@ -421,6 +462,7 @@ function EditUserDialog({
   const [name, setName] = React.useState('');
   const [role, setRole] = React.useState<Role>('SUPORTE');
   const [active, setActive] = React.useState(true);
+  const [access, setAccess] = React.useState<ObraAccess>(fullAccess);
   const [error, setError] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
 
@@ -429,6 +471,7 @@ function EditUserDialog({
       setName(user.name);
       setRole(user.role);
       setActive(user.active);
+      setAccess({ allObras: user.allObras, obraIds: user.obras.map((o) => o.id) });
       setError(null);
     }
   }, [user]);
@@ -437,11 +480,15 @@ function EditUserDialog({
     e.preventDefault();
     if (!user) return;
     setError(null);
+    if (role !== 'ADMIN' && !access.allObras && access.obraIds.length === 0) {
+      setError('Selecione ao menos uma obra, ou marque "Todas as obras".');
+      return;
+    }
     setSubmitting(true);
     try {
       await apiFetch(`/users/${user.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ name, role, active }),
+        body: JSON.stringify({ name, role, active, ...(!isSelf && access) }),
       });
       onSaved();
     } catch (err) {
@@ -497,6 +544,7 @@ function EditUserDialog({
                 </Select>
               </div>
             </div>
+            {!isSelf && <ObraAccessField role={role} obras={obras} value={access} onChange={setAccess} />}
             {isSelf && (
               <p className="text-xs text-muted-foreground">
                 Você não pode alterar o próprio perfil ou desativar a própria conta.
@@ -511,6 +559,99 @@ function EditUserDialog({
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Coluna "Obras" da lista de usuários. */
+function ObrasAccessSummary({ user }: { user: ManagedUser }) {
+  if (user.role === 'ADMIN' || user.allObras) {
+    return <span className="text-muted-foreground">Todas</span>;
+  }
+  const names = user.obras.map((o) => o.name);
+  return (
+    <span className="inline-flex items-center gap-1.5" title={names.join('\n')}>
+      <Building2 className="h-3.5 w-3.5 text-muted-foreground" />
+      {names.length === 1 ? names[0] : `${names.length} obras`}
+    </span>
+  );
+}
+
+/**
+ * Liberação por centro de custo (obra), agrupada por filial (CNPJ). Sem
+ * "Todas as obras", o usuário só vê e opera os equipamentos das obras
+ * marcadas e não abre as telas da Matriz (contratos, financeiro...).
+ */
+function ObraAccessField({
+  role,
+  obras,
+  value,
+  onChange,
+}: {
+  role: Role;
+  obras: ObraOption[];
+  value: ObraAccess;
+  onChange: (value: ObraAccess) => void;
+}) {
+  if (role === 'ADMIN') {
+    return <p className="text-xs text-muted-foreground">Administrador tem acesso a todas as obras.</p>;
+  }
+
+  const groups = new Map<string, { site: ObraOption['site']; obras: ObraOption[] }>();
+  for (const o of obras) {
+    const g = groups.get(o.site.id) ?? { site: o.site, obras: [] };
+    g.obras.push(o);
+    groups.set(o.site.id, g);
+  }
+  const selected = new Set(value.obraIds);
+
+  function toggle(id: string, checked: boolean) {
+    const next = new Set(selected);
+    if (checked) next.add(id);
+    else next.delete(id);
+    onChange({ ...value, obraIds: [...next] });
+  }
+
+  return (
+    <div className="space-y-2">
+      <Label>Obras com acesso</Label>
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={value.allObras}
+          onChange={(e) => onChange({ ...value, allObras: e.target.checked })}
+          className="h-4 w-4 rounded border-border"
+        />
+        Todas as obras (Matriz)
+      </label>
+      {!value.allObras && (
+        <div className="max-h-56 space-y-3 overflow-y-auto rounded-md border border-border p-3">
+          {[...groups.values()].map((g) => (
+            <div key={g.site.id} className="space-y-1.5">
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{g.site.name}</p>
+              {g.obras.map((o) => (
+                <label key={o.id} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={selected.has(o.id)}
+                    onChange={(e) => toggle(o.id, e.target.checked)}
+                    className="h-4 w-4 rounded border-border"
+                  />
+                  {o.name}
+                </label>
+              ))}
+            </div>
+          ))}
+          {obras.length === 0 && <p className="text-sm text-muted-foreground">Nenhuma obra cadastrada.</p>}
+        </div>
+      )}
+      {!value.allObras && (
+        <p className="text-xs text-muted-foreground">
+          {selected.size === 0
+            ? 'Marque ao menos uma obra.'
+            : `${selected.size} obra(s) — o usuário só verá os equipamentos delas e não abre as telas da Matriz.`}
+        </p>
+      )}
+    </div>
   );
 }
 

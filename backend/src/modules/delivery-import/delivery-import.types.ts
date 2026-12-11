@@ -3,7 +3,7 @@ import { ParsedDeliveryHeader, ParsedDeliveryItem } from './parsers/delivery-not
 export interface DeliveryImportDiff {
   client: { action: 'CRIAR' | 'JÁ EXISTE'; cnpjRoot: string; name: string };
   site: { action: 'CRIAR' | 'JÁ EXISTE'; cnpj: string; name: string };
-  obra: { action: 'CRIAR' | 'JÁ EXISTE'; costCenterLabel: string; name: string };
+  obra: { action: 'CRIAR' | 'JÁ EXISTE'; costCenterLabel: string; name: string; allowed: boolean };
   assets: { toCreate: number; toUpdate: number; total: number };
 }
 

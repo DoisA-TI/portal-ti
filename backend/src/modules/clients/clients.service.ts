@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AuthUser, obraScopeWhere } from '../../common/auth/obra-scope';
 import { CreateClientDto } from './dto/create-client.dto';
 import { CreateSiteDto } from './dto/create-site.dto';
 import { CreateObraDto } from './dto/create-obra.dto';
@@ -81,8 +82,9 @@ export class ClientsService {
   }
 
   /** Lista achatada de obras (obra + site + cliente) — para dropdowns de alocação. */
-  async findAllObras() {
+  async findAllObras(user?: AuthUser) {
     return this.prisma.obra.findMany({
+      where: obraScopeWhere(user),
       orderBy: [{ site: { name: 'asc' } }, { name: 'asc' }],
       include: {
         site: {
@@ -176,10 +178,10 @@ export class ClientsService {
   async removeObra(id: string) {
     const obra = await this.prisma.obra.findUnique({
       where: { id },
-      include: { _count: { select: { allocations: true, contracts: true } } },
+      include: { _count: { select: { allocations: true, contracts: true, assets: true } } },
     });
     if (!obra) throw new NotFoundException('Obra não encontrada');
-    if (obra._count.allocations || obra._count.contracts) {
+    if (obra._count.allocations || obra._count.contracts || obra._count.assets) {
       throw new ConflictException(
         `Esta obra tem ${obra._count.allocations} alocação(ões) e ${obra._count.contracts} contrato(s) vinculados — ` +
           'use "Mesclar" para passar tudo para a obra correta (ela é excluída em seguida).',
@@ -225,6 +227,12 @@ export class ClientsService {
       where: { obraId: source.id },
       data: { obraId: target.id, siteId: target.siteId },
     });
+    // Obra atual dos equipamentos e quem tinha acesso à obra mesclada vão junto.
+    await this.prisma.asset.updateMany({ where: { obraId: source.id }, data: { obraId: target.id } });
+    const usersWithAccess = await this.prisma.user.findMany({ where: { obras: { some: { id: source.id } } }, select: { id: true } });
+    for (const u of usersWithAccess) {
+      await this.prisma.user.update({ where: { id: u.id }, data: { obras: { connect: { id: target.id } } } });
+    }
     await this.prisma.obra.update({
       where: { id: target.id },
       data: { aliases: [...target.aliases, ...newAliases] },

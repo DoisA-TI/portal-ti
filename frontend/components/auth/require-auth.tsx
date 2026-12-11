@@ -1,8 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { useRouter } from 'next/navigation';
-import { useAuth } from '@/contexts/auth-context';
+import { usePathname, useRouter } from 'next/navigation';
+import { canOpenRoute, useAuth } from '@/contexts/auth-context';
 
 /**
  * Protege as rotas do grupo (dashboard). Como o token vive no localStorage
@@ -13,18 +13,23 @@ import { useAuth } from '@/contexts/auth-context';
 export function RequireAuth({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
+  const allowed = canOpenRoute(user, pathname);
 
   React.useEffect(() => {
     if (!loading && !user) {
       router.replace('/login');
+    } else if (!loading && !allowed) {
+      // TI de obra caiu numa tela da Matriz (link antigo/favorito).
+      router.replace('/dashboard');
     }
-  }, [loading, user, router]);
+  }, [loading, user, allowed, router]);
 
   if (loading) {
     return <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">Carregando...</div>;
   }
 
-  if (!user) return null;
+  if (!user || !allowed) return null;
 
   return <>{children}</>;
 }

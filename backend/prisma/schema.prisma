@@ -34,6 +34,11 @@ model User {
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
 
+  // Acesso por obra (centro de custo). true = todas as obras (Matriz); false =
+  // só as obras de `obras`. ADMIN sempre enxerga todas, independente disto.
+  allObras Boolean @default(true)
+  obras    Obra[]
+
   allocationsMade     AssetAllocation[] @relation("AllocatedBy")
   movementsLogged     AssetMovement[]   @relation("MovementBy")
   reconciliationsDone Reconciliation[]  @relation("ReconciledBy")
@@ -129,6 +134,8 @@ model Obra {
 
   allocations AssetAllocation[]
   contracts   Contract[]
+  assets      Asset[] // equipamentos cuja obra atual é esta (inclui o estoque da obra)
+  users       User[] // usuários com acesso restrito que podem ver/operar esta obra
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -213,6 +220,13 @@ model Asset {
   specs        Json? // CPU, RAM, SSD, etc. (schema flexível)
   status       AssetStatus    @default(ESTOQUE)
 
+  // Obra atual do equipamento: onde ele está fisicamente, inclusive parado no
+  // estoque daquela obra. Acompanha entregas, transferências e importações;
+  // continua igual na devolução ao estoque e na manutenção; fica vazio quando
+  // o equipamento é devolvido à locadora. É por ela que o acesso por obra filtra.
+  obra   Obra?   @relation(fields: [obraId], references: [id])
+  obraId String?
+
   // Tipo classificado automaticamente por palavra-chave (ver EquipmentPriceTier) — null = não classificado
   priceTier   EquipmentPriceTier? @relation(fields: [priceTierId], references: [id])
   priceTierId String?
@@ -242,6 +256,7 @@ model Asset {
 
   @@index([status])
   @@index([ownership])
+  @@index([obraId])
   @@map("assets")
 }
 

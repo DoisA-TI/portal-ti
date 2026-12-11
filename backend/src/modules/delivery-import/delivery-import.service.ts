@@ -1,6 +1,7 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { AssetAttachmentType, AssetOwnership, AssetStatus, MovementType, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AuthUser, assertObraAccess, canAccessObra, isRestricted, obraScopeWhere } from '../../common/auth/obra-scope';
 import { StorageService } from '../../common/storage/storage.service';
 import {
   buildSpecsFromDescription,
@@ -31,7 +32,7 @@ export class DeliveryImportService {
     private readonly parser: DeliveryNoteParserService,
   ) {}
 
-  async preview(file: Express.Multer.File): Promise<DeliveryImportPreview> {
+  async preview(file: Express.Multer.File, user?: AuthUser): Promise<DeliveryImportPreview> {
     if (!file) throw new BadRequestException('Nenhum arquivo enviado.');
     if (file.mimetype !== 'application/pdf' && !file.originalname?.toLowerCase().endsWith('.pdf')) {
       throw new BadRequestException('Envie um arquivo PDF.');
@@ -56,7 +57,10 @@ export class DeliveryImportService {
           // diferente do já usado (ex.: OCR lê "DOIS A - SEDE" mas a obra que
           // já recebe locados na matriz se chama "EQUIP - DOIS A NATAL -
           // SEDE") e acabar criando uma obra duplicada por engano.
-          this.prisma.obra.findMany({ where: { siteId: existingSite.id, active: true }, orderBy: { name: 'asc' } }),
+          this.prisma.obra.findMany({
+            where: { siteId: existingSite.id, active: true, ...obraScopeWhere(user) },
+            orderBy: { name: 'asc' },
+          }),
         ])
       : [null, []];
 
@@ -91,6 +95,8 @@ export class DeliveryImportService {
           action: existingObra ? 'JÁ EXISTE' : 'CRIAR',
           costCenterLabel,
           name: existingObra?.name ?? costCenterLabel,
+          // TI de obra: a guia só pode ser confirmada numa obra liberada para ele.
+          allowed: !!existingObra && canAccessObra(user, existingObra.id),
         },
         assets: { toCreate: totalSerials - toUpdate, toUpdate, total: totalSerials },
       },
@@ -98,7 +104,7 @@ export class DeliveryImportService {
     };
   }
 
-  async execute(dto: ConfirmDeliveryImportDto): Promise<DeliveryImportSummary> {
+  async execute(dto: ConfirmDeliveryImportDto, user?: AuthUser): Promise<DeliveryImportSummary> {
     const warnings: string[] = [];
     const clientCnpjRoot = dto.header.clientCnpj.slice(0, 8);
 
@@ -112,9 +118,13 @@ export class DeliveryImportService {
     // `lease-import.service.ts` e `assets.service.ts allocate()`. Cada etapa
     // é upsert por chave natural, então reenviar a mesma confirmação depois
     // de uma falha parcial não duplica nada.
+    // TI de obra não cria cliente/estabelecimento/obra: a guia precisa ser de
+    // uma obra que já existe e está liberada para ele.
+    if (isRestricted(user)) await this.assertRestrictedTarget(user, clientCnpjRoot, dto);
     const client = await this.upsertClient(clientCnpjRoot, dto.header.clientName);
     const site = await this.upsertSite(dto.header, client.id);
     const obra = await this.upsertObra(site.id, client.id, dto.header.siteName);
+    assertObraAccess(user, obra.id);
     const supplier = await this.upsertSupplier();
 
     let assetsCreated = 0;
@@ -157,6 +167,7 @@ export class DeliveryImportService {
               status: AssetStatus.EM_USO,
               contractId: null,
               supplierId: supplier.id,
+              obraId: obra.id,
             },
           });
           assetsCreated++;
@@ -168,6 +179,9 @@ export class DeliveryImportService {
             data: {
               supplierId: existingAsset.supplierId ?? supplier.id,
               status: preserveStatus ? existingAsset.status : AssetStatus.EM_USO,
+              // A guia diz onde o equipamento foi entregue — inclusive o que
+              // tinha sido devolvido à locadora e voltou a ser locado.
+              obraId: obra.id,
             },
           });
           assetsUpdated++;
@@ -280,6 +294,24 @@ export class DeliveryImportService {
       },
     });
     return { ...created, wasCreated: true };
+  }
+
+  private async assertRestrictedTarget(user: AuthUser, clientCnpjRoot: string, dto: ConfirmDeliveryImportDto) {
+    const [client, site] = await Promise.all([
+      this.prisma.client.findUnique({ where: { cnpjRoot: clientCnpjRoot } }),
+      this.prisma.site.findUnique({ where: { cnpj: dto.header.clientCnpj } }),
+    ]);
+    const label = dto.header.siteName || '(SEM NOME DE SITE)';
+    const obra =
+      client && site
+        ? (await findObraByLabel(this.prisma, site.id, label)) ?? (await findObraByLabelInClient(this.prisma, client.id, label))
+        : null;
+    if (!obra) {
+      throw new ForbiddenException(
+        'Esta guia é de uma obra que ainda não existe no portal — escolha uma das suas obras na lista ou peça para a Matriz importar.',
+      );
+    }
+    assertObraAccess(user, obra.id, `Esta guia é da obra "${obra.name}", que não está liberada para o seu usuário.`);
   }
 
   private async upsertObra(siteId: string, clientId: string, siteName: string) {

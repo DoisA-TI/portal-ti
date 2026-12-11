@@ -1,6 +1,7 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { Asset, AssetOwnership, AssetStatus, ContractStatus, InvoiceStatus, Obra, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AuthUser, assertObraAccess, canAccessObra, isRestricted, obraScopeWhere } from '../../common/auth/obra-scope';
 import { EquipmentPricingService } from '../equipment-pricing/equipment-pricing.service';
 import { classifyEquipmentTier } from '../../common/utils/classify-equipment-tier';
 import {
@@ -137,7 +138,7 @@ export class LeaseImportService {
     private readonly equipmentPricing: EquipmentPricingService,
   ) {}
 
-  async preview(file: Express.Multer.File, options: LeaseImportOptions = {}): Promise<LeaseImportPreview> {
+  async preview(file: Express.Multer.File, options: LeaseImportOptions = {}, user?: AuthUser): Promise<LeaseImportPreview> {
     const parsed = await this.parseFile(file);
     const { header, items, warnings } = parsed;
 
@@ -160,6 +161,7 @@ export class LeaseImportService {
       existingAssets,
       options,
     );
+    this.assertTargetAllowed(user, target.obra);
 
     const referenceMonth = firstDayOfMonth(header.periodStart);
     let invoiceAction: 'CRIAR' | 'ATUALIZAR' = 'CRIAR';
@@ -172,7 +174,7 @@ export class LeaseImportService {
 
     const reconciliation = await this.reconcile(items, existingAssets, target.obra, existingContract?.id ?? null);
     const priceAlerts = await this.detectPriceMismatches(items);
-    const obraOptions = existingClient ? await this.listObraOptions(existingClient.id, existingAssets) : [];
+    const obraOptions = existingClient ? await this.listObraOptions(existingClient.id, existingAssets, user) : [];
     const toUpdate = reconciliation.rows.filter((r) => r.system).length;
 
     return {
@@ -250,6 +252,17 @@ export class LeaseImportService {
    * extrato já está hoje (caso típico: cadastrados antes pela guia de
    * entrega com outro nome de obra). Só se nada disso achar, cria obra nova.
    */
+  /** TI de obra só importa/confere extrato de obra existente e liberada para ele. */
+  private assertTargetAllowed(user: AuthUser | undefined, obra: Obra | null) {
+    if (!isRestricted(user)) return;
+    if (!obra) {
+      throw new ForbiddenException(
+        'Este extrato é de uma obra que ainda não existe no portal — peça para a Matriz fazer esta importação.',
+      );
+    }
+    assertObraAccess(user, obra.id, `Este extrato é da obra "${obra.name}", que não está liberada para o seu usuário.`);
+  }
+
   private async resolveTargetObra(
     label: string,
     siteId: string | null,
@@ -308,9 +321,13 @@ export class LeaseImportService {
     return { obra: null, matchedBy: 'NOVA' };
   }
 
-  private async listObraOptions(clientId: string, existingAssets: AssetWithActiveAllocation[]): Promise<ObraOption[]> {
+  private async listObraOptions(
+    clientId: string,
+    existingAssets: AssetWithActiveAllocation[],
+    user?: AuthUser,
+  ): Promise<ObraOption[]> {
     const obras = await this.prisma.obra.findMany({
-      where: { site: { clientId } },
+      where: { site: { clientId }, ...obraScopeWhere(user) },
       include: { site: true },
       orderBy: [{ site: { name: 'asc' } }, { name: 'asc' }],
     });
@@ -496,7 +513,7 @@ export class LeaseImportService {
     return alerts;
   }
 
-  async execute(file: Express.Multer.File, options: LeaseImportOptions = {}): Promise<LeaseImportSummary> {
+  async execute(file: Express.Multer.File, options: LeaseImportOptions = {}, user?: AuthUser): Promise<LeaseImportSummary> {
     const { header, items, warnings } = await this.parseFile(file);
 
     if (!header.clientCnpj || !header.supplierCnpj || !header.contractNumber) {
@@ -536,12 +553,26 @@ export class LeaseImportService {
     // já é um upsert por chave natural (CNPJ, nº de série, [contrato,
     // competência]) — reimportar o mesmo extrato depois de uma falha no meio
     // do caminho não duplica nada, só completa o que faltou.
+    // TI de obra não cria cliente/estabelecimento/obra: o extrato precisa ser
+    // de uma obra que já existe e está liberada para ele.
+    if (isRestricted(user)) {
+      const [knownClient, knownSite] = await Promise.all([
+        this.prisma.client.findUnique({ where: { cnpjRoot: clientCnpjRoot } }),
+        this.prisma.site.findUnique({ where: { cnpj: header.clientCnpj } }),
+      ]);
+      if (!knownClient || !knownSite) {
+        throw new ForbiddenException(
+          'Este extrato é de um CNPJ que ainda não está cadastrado no portal — peça para a Matriz fazer esta importação.',
+        );
+      }
+    }
     const client = await this.upsertClient(clientCnpjRoot, header.clientName);
     const site = await this.upsertSite(header, client.id);
 
     const existingAssets = await this.findAssetsForItems(dedupedItems);
     const obraLabel = resolveObraLabel(header);
     const target = await this.resolveTargetObra(obraLabel, site.id, client.id, existingAssets, options);
+    this.assertTargetAllowed(user, target.obra);
     let obraCreated = false;
     let obra: Obra;
     if (target.obra) {
@@ -610,6 +641,7 @@ export class LeaseImportService {
             monthlyValue: item.totalValue,
             installationDate: item.installationDate,
             priceTierId: tier?.id ?? null,
+            obraId: obra.id,
           },
         });
         assetsCreated++;
@@ -666,9 +698,11 @@ export class LeaseImportService {
             notes: allocationNote,
           },
         });
+        if (asset.obraId !== obra.id) await this.prisma.asset.update({ where: { id: asset.id }, data: { obraId: obra.id } });
         allocationsCreated++;
       } else if (activeAllocation.obraId !== obra.id) {
-        if (!options.moveFromOtherObras) {
+        // TI de obra não tira equipamento de uma obra que não é dele.
+        if (!options.moveFromOtherObras || !canAccessObra(user, activeAllocation.obraId)) {
           keptInOtherObra++;
           continue;
         }
@@ -688,6 +722,7 @@ export class LeaseImportService {
             notes: allocationNote,
           },
         });
+        await this.prisma.asset.update({ where: { id: asset.id }, data: { obraId: obra.id } });
         allocationsClosed++;
         allocationsCreated++;
       } else if (

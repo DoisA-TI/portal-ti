@@ -12,7 +12,10 @@ export class AuthService {
   ) {}
 
   async login(dto: LoginDto) {
-    const user = await this.prisma.user.findUnique({ where: { email: dto.email } });
+    const user = await this.prisma.user.findUnique({
+      where: { email: dto.email },
+      include: { obras: { select: { id: true, name: true }, orderBy: { name: 'asc' } } },
+    });
     if (!user || !user.active) {
       throw new UnauthorizedException('Credenciais inválidas');
     }
@@ -25,7 +28,15 @@ export class AuthService {
     const payload = { sub: user.id, email: user.email, role: user.role };
     return {
       accessToken: await this.jwt.signAsync(payload),
-      user: { id: user.id, name: user.name, email: user.email, role: user.role },
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        // Acesso por obra: a tela esconde o que é só da Matriz (o backend barra de qualquer jeito).
+        allObras: user.allObras,
+        obras: user.obras,
+      },
     };
   }
 }

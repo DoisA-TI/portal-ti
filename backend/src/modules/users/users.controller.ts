@@ -5,6 +5,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AllowObraRestricted } from '../../common/auth/obra-scope';
 import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -27,12 +28,14 @@ export class UsersController {
   // --- Conta do próprio usuário autenticado (qualquer perfil) ---------------
 
   @Get('me')
+  @AllowObraRestricted()
   @ApiOperation({ summary: 'Dados atualizados do usuário autenticado' })
   me(@CurrentUser() user: AuthUser) {
     return this.usersService.findOne(user.id);
   }
 
   @Patch('me/password')
+  @AllowObraRestricted()
   @ApiOperation({ summary: 'Troca a própria senha (confirmando a senha atual)' })
   changeOwnPassword(@CurrentUser() user: AuthUser, @Body() dto: ChangePasswordDto) {
     return this.usersService.changeOwnPassword(user.id, dto.currentPassword, dto.newPassword);
